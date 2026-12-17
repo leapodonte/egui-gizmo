@@ -47,9 +47,16 @@ impl SubGizmoKind for Translation {
 
         subgizmo.opacity = pick_result.visibility as _;
 
+        // Start where `update` measures: the arrow pick point is clamped to the arrow and
+        // inexact, so starting there made a press with no motion move the target.
+        let start_point = if subgizmo.transform_kind == TransformKind::Axis {
+            point_on_axis(subgizmo, ray)
+        } else {
+            pick_result.subgizmo_point
+        };
         subgizmo.state.start_view_dir = subgizmo.config.view_forward();
-        subgizmo.state.start_point = pick_result.subgizmo_point;
-        subgizmo.state.last_point = pick_result.subgizmo_point;
+        subgizmo.state.start_point = start_point;
+        subgizmo.state.last_point = start_point;
         subgizmo.state.current_delta = DVec3::ZERO;
 
         if pick_result.picked {
@@ -187,5 +194,53 @@ fn snap_translation_plane(subgizmo: &SubGizmoConfig<Translation>, new_delta: DVe
                 * (cb / lb).dot(n)
     } else {
         new_delta
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::math::{world_to_screen, DMat4, DVec3};
+    use crate::prelude::*;
+    use emath::{pos2, vec2};
+
+    /// A press with no motion on a move arrow must not move the target (it used to jump
+    /// because the press point was clamped to the arrow and the drag measured on the axis).
+    #[test]
+    fn a_press_on_an_arrow_does_not_move_the_target() {
+        let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let view = DMat4::look_at_rh(DVec3::new(3.0, 4.0, 5.0), DVec3::ZERO, DVec3::Y);
+        let projection = DMat4::perspective_rh_gl(0.8, 800.0 / 600.0, 0.1, 100.0);
+        let config = GizmoConfig {
+            view_matrix: view.into(),
+            projection_matrix: projection.into(),
+            viewport,
+            modes: enum_set!(GizmoMode::TranslateX | GizmoMode::TranslateY | GizmoMode::TranslateZ),
+            ..Default::default()
+        };
+        let target = [crate::math::Transform::default()];
+        let centre = world_to_screen(viewport, projection * view, DVec3::ZERO).unwrap();
+        let mut presses = 0;
+        for dx in -130..=130 {
+            for dy in -130..=130 {
+                let mut gizmo = Gizmo::new(config);
+                let press = GizmoInteraction {
+                    cursor_pos: (centre.x + dx as f32, centre.y + dy as f32),
+                    hovered: true,
+                    drag_started: true,
+                    dragging: true,
+                };
+                if let Some((GizmoResult::Translation { delta, total }, _)) =
+                    gizmo.update(press, &target)
+                {
+                    presses += 1;
+                    let (delta, total) = (DVec3::from(delta), DVec3::from(total));
+                    assert!(
+                        delta.length() < 1e-9 && total.length() < 1e-9,
+                        "press at ({dx}, {dy}) moved {delta}"
+                    );
+                }
+            }
+        }
+        assert!(presses > 100, "only {presses} presses hit an arrow");
     }
 }
